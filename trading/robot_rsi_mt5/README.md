@@ -14,3 +14,9 @@ tendance (achat uniquement : « vente » = fermeture de l'achat). Même stop et 
 
 **Comparer** : testeur de stratégie, même symbole, même période, mêmes dates, modèle « Chaque tick basé sur des ticks
 réels », lancé une fois avec ModeNaif = false et une fois avec ModeNaif = true.
+
+**Protection contre les gaps** (activée par défaut) : la position est fermée 15 min avant chaque fermeture du marché
+(nuit, week-end, pause de cotation, lues dans les horaires de séance du symbole chez le broker), et aucune entrée
+n'est prise pendant les 30 premières minutes après une réouverture, ni quand la fermeture arrive avant la fin de la
+bougie suivante. Sur un marché coté 24 h/24 et 7 j/7, rien n'est fermé. À utiliser en M15 ou H1 : en D1, chaque
+décision tombe à l'ouverture du marché et serait bloquée.
