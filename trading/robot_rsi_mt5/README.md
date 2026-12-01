@@ -28,6 +28,7 @@ n'existe pas : copier `ExporterAnnonces.mq5` dans `MQL5/Scripts/`, le compiler, 
 (compte connecté) ; il écrit `annonces_rsi.csv` dans le dossier commun, que le robot lit dans le testeur.
 Pour un indice ou l'or, ajouter si besoin la devise dans « Autres devises » (ex. USD pour US500 ou XAUUSD).
 
-**Break-even** (activé par défaut) : dès que le trade gagne plus de 40 pips, le stop passe au prix d'entrée ;
+**Break-even** (activé par défaut) : dès que le trade gagne plus de 40 pips, le stop passe au prix d'entrée + 2 pips
+(spread et commission couverts) ;
 la position continue jusqu'à sa sortie normale (RSI au-dessus de 50). Pip automatique : 10 points pour les symboles à 3 ou 5 décimales, sinon 1 point ;
 pour l'or ou un indice, régler « Taille d'un pip en points » selon le broker.

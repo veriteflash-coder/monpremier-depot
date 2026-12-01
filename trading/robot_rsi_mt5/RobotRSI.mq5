@@ -3,7 +3,7 @@
 //|  Robot RSI : achat d'un excès de baisse dans une tendance        |
 //|  haussière, avec un mode naïf pour comparer les deux règles.     |
 //+------------------------------------------------------------------+
-#property version     "1.31"
+#property version     "1.32"
 #property description "Achat quand le RSI passe sous 30 alors que la clôture est au-dessus de la MM200."
 #property description "Sortie quand le RSI repasse au-dessus de 50. Stop sous le plus bas des 10 dernières bougies."
 #property description "Risque fixe en % du compte. Une seule position, achat uniquement."
@@ -29,7 +29,7 @@ input double         RisqueParTrade   = 1.0;       // Risque par trade, en % du 
 input group "Break-even"
 input bool           BreakEven         = true;     // Mettre le stop au prix d'entrée quand le trade gagne assez
 input double         BreakEvenPips     = 40.0;     // Gain (en pips) au-delà duquel le stop passe au prix d'entrée
-input double         BreakEvenMargePips = 0.0;     // Stop placé à entrée + ces pips (0 = pile au prix d'entrée)
+input double         BreakEvenMargePips = 2.0;     // Stop placé à entrée + ces pips (couvre spread et commission ; 0 = pile à l'entrée)
 input int            TaillePipPoints   = 0;        // Taille d'un pip en points (0 = auto : 10 points si 3 ou 5 décimales)
 
 input group "Mode naïf (comparaison)"
