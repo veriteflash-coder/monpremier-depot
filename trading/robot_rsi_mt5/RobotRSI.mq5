@@ -3,7 +3,7 @@
 //|  Robot RSI : achat d'un excès de baisse dans une tendance        |
 //|  haussière, avec un mode naïf pour comparer les deux règles.     |
 //+------------------------------------------------------------------+
-#property version     "1.20"
+#property version     "1.30"
 #property description "Achat quand le RSI passe sous 30 alors que la clôture est au-dessus de la MM200."
 #property description "Sortie quand le RSI repasse au-dessus de 50. Stop sous le plus bas des 10 dernières bougies."
 #property description "Risque fixe en % du compte. Une seule position, achat uniquement."
@@ -25,6 +25,12 @@ input group "Stop et risque"
 input int            BougiesCreux     = 10;        // Nombre de bougies pour le dernier creux (stop)
 input int            MargeStopPoints  = 0;         // Marge sous le creux, en points
 input double         RisqueParTrade   = 1.0;       // Risque par trade, en % du solde du compte
+
+input group "Break-even"
+input bool           BreakEven         = true;     // Mettre le stop au prix d'entrée quand le trade gagne assez
+input double         BreakEvenPips     = 50.0;     // Gain (en pips) qui déclenche le break-even
+input double         BreakEvenMargePips = 2.0;     // Stop placé à entrée + ces pips (couvre spread et commission)
+input int            TaillePipPoints   = 0;        // Taille d'un pip en points (0 = auto : 10 points si 3 ou 5 décimales)
 
 input group "Mode naïf (comparaison)"
 input bool           ModeNaif         = false;     // ModeNaif : RSI < 30 = achat, RSI > 70 = vente, sans filtre
@@ -69,7 +75,8 @@ int OnInit()
       SeuilEntree <= 0.0 || SeuilSortie <= SeuilEntree || SeuilSortie >= 100.0 ||
       SeuilAchatNaif <= 0.0 || SeuilVenteNaif <= SeuilAchatNaif || SeuilVenteNaif >= 100.0 ||
       MargeStopPoints < 0 || MinutesAvantCloture < 1 || MinutesApresOuverture < 0 || PauseIgnoreeMinutes < 0 ||
-      MinutesAvantAnnonce < 0 || MinutesApresAnnonce < 60)
+      MinutesAvantAnnonce < 0 || MinutesApresAnnonce < 60 ||
+      BreakEvenPips <= 0.0 || BreakEvenMargePips < 0.0 || BreakEvenMargePips >= BreakEvenPips || TaillePipPoints < 0)
    {
       Print("Paramètres incohérents : vérifie les périodes, les seuils et le risque (0 à 10 %).");
       return(INIT_PARAMETERS_INCORRECT);
@@ -125,6 +132,7 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 void OnTimer()
 {
+   GardeBreakEven();
    GardeGap();
    GardeAnnonces();
 }
@@ -132,7 +140,8 @@ void OnTimer()
 //+------------------------------------------------------------------+
 void OnTick()
 {
-   GardeGap();                                  // à chaque tick : fermer avant la fermeture du marché
+   GardeBreakEven();                            // à chaque tick : stop au prix d'entrée dès +50 pips
+   GardeGap();                                  // fermer avant la fermeture du marché
    GardeAnnonces();                             // et avant une annonce économique
 
    datetime barTime = iTime(_Symbol, _Period, 0);
@@ -610,6 +619,56 @@ void GardeAnnonces()
                   ticket, TimeToString(quand, TIME_DATE | TIME_MINUTES), g_trade.ResultPrice());
    else
       PrintFormat("Échec de la sortie avant annonce #%I64u : %u %s",
+                  ticket, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+}
+//+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| BREAK-EVEN                                                       |
+//| Dès que le trade gagne BreakEvenPips, le stop monte au prix      |
+//| d'entrée + BreakEvenMargePips : le trade ne peut plus perdre,    |
+//| sauf saut de prix brutal au-delà du stop.                        |
+//| Vérifié à chaque tick (c'est une protection, pas une décision).  |
+//+------------------------------------------------------------------+
+double TaillePip()
+{
+   if(TaillePipPoints > 0)
+      return(TaillePipPoints * _Point);
+   return((_Digits == 3 || _Digits == 5) ? 10.0 * _Point : _Point);
+}
+
+void GardeBreakEven()
+{
+   if(!BreakEven)
+      return;
+   ulong ticket;
+   if(!SelectMyPosition(ticket))
+      return;
+
+   double entree = PositionGetDouble(POSITION_PRICE_OPEN);
+   double slActuel = PositionGetDouble(POSITION_SL);
+   double tp = PositionGetDouble(POSITION_TP);
+   double pip = TaillePip();
+   double nouveauSL = FloorToTick(entree + BreakEvenMargePips * pip);
+   if(slActuel >= nouveauSL)
+      return;                                   // déjà au break-even (ou mieux)
+
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(bid - entree < BreakEvenPips * pip)
+      return;                                   // pas encore +50 pips
+
+   //--- le nouveau stop doit respecter la distance minimale du broker
+   long   stopsLevel  = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   long   freezeLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+   double distMin     = (double)(MathMax(stopsLevel, freezeLevel) + 1) * _Point;
+   if(bid - nouveauSL < distMin)
+      return;                                   // trop près pour le broker : on réessaie au tick suivant
+
+   if(g_trade.PositionModify(ticket, nouveauSL, tp))
+      PrintFormat("BREAK-EVEN #%I64u | gain %.1f pips | stop %.5f -> %.5f (entrée %.5f + %.1f pips)",
+                  ticket, (bid - entree) / pip, slActuel, nouveauSL, entree, BreakEvenMargePips);
+   else
+      PrintFormat("Échec du break-even #%I64u : %u %s",
                   ticket, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
 }
 //+------------------------------------------------------------------+
