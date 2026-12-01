@@ -3,12 +3,13 @@
 //|  Robot RSI : achat d'un excès de baisse dans une tendance        |
 //|  haussière, avec un mode naïf pour comparer les deux règles.     |
 //+------------------------------------------------------------------+
-#property version     "1.10"
+#property version     "1.20"
 #property description "Achat quand le RSI passe sous 30 alors que la clôture est au-dessus de la MM200."
 #property description "Sortie quand le RSI repasse au-dessus de 50. Stop sous le plus bas des 10 dernières bougies."
 #property description "Risque fixe en % du compte. Une seule position, achat uniquement."
 #property description "ModeNaif = règle naïve « RSI < 30 achat, RSI > 70 vente » sans filtre de tendance."
 #property description "Protection gap : aucune position gardée pendant une fermeture du marché, pas d'entrée à l'ouverture."
+#property description "Annonces économiques : aucun trade pendant les annonces, reprise au moins 1 h après."
 
 #include <Trade\Trade.mqh>
 
@@ -37,6 +38,15 @@ input bool           PasDEntreeALOuverture = true; // Pas d'entrée juste après
 input int            MinutesApresOuverture = 30;   // Pas d'entrée pendant ces minutes après l'ouverture
 input int            PauseIgnoreeMinutes   = 5;    // Une pause de cotation plus courte que ça ne compte pas comme une fermeture
 
+input group "Annonces économiques"
+input bool           FiltrerAnnonces       = true;  // Ne pas trader autour des annonces économiques
+input ENUM_CALENDAR_EVENT_IMPORTANCE ImportanceMin = CALENDAR_IMPORTANCE_HIGH; // Importance minimale des annonces prises en compte
+input int            MinutesAvantAnnonce   = 30;    // Pas d'entrée, et position fermée, à partir de ces minutes avant l'annonce
+input int            MinutesApresAnnonce   = 60;    // Pas d'entrée pendant ces minutes après l'annonce (60 minimum)
+input bool           FermerAvantAnnonce    = true;  // Fermer la position avant l'annonce
+input string         DevisesSupplementaires = "";   // Autres devises à surveiller, ex. "USD,EUR" (en plus de celles du symbole)
+input string         FichierAnnonces       = "annonces_rsi.csv"; // Testeur : fichier d'annonces (dossier Common\Files)
+
 input group "Divers"
 input ulong          NumeroMagique    = 20261130;  // Numéro magique du robot
 input int            GlissementMax    = 10;        // Glissement maximal accepté, en points
@@ -46,6 +56,10 @@ CTrade   g_trade;
 int      g_rsi      = INVALID_HANDLE;
 int      g_ma       = INVALID_HANDLE;
 datetime g_lastBar  = 0;
+datetime g_news[];                              // heures des annonces suivies (heure serveur), triées
+bool     g_newsOk      = false;                 // calendrier chargé avec succès
+datetime g_newsRefresh = 0;                     // prochaine mise à jour du calendrier (en direct)
+string   g_devises[];                           // devises surveillées
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -54,7 +68,8 @@ int OnInit()
       RisqueParTrade <= 0.0 || RisqueParTrade > 10.0 ||
       SeuilEntree <= 0.0 || SeuilSortie <= SeuilEntree || SeuilSortie >= 100.0 ||
       SeuilAchatNaif <= 0.0 || SeuilVenteNaif <= SeuilAchatNaif || SeuilVenteNaif >= 100.0 ||
-      MargeStopPoints < 0 || MinutesAvantCloture < 1 || MinutesApresOuverture < 0 || PauseIgnoreeMinutes < 0)
+      MargeStopPoints < 0 || MinutesAvantCloture < 1 || MinutesApresOuverture < 0 || PauseIgnoreeMinutes < 0 ||
+      MinutesAvantAnnonce < 0 || MinutesApresAnnonce < 60)
    {
       Print("Paramètres incohérents : vérifie les périodes, les seuils et le risque (0 à 10 %).");
       return(INIT_PARAMETERS_INCORRECT);
@@ -71,6 +86,23 @@ int OnInit()
    g_trade.SetExpertMagicNumber(NumeroMagique);
    g_trade.SetDeviationInPoints(GlissementMax);
    g_trade.SetTypeFillingBySymbol(_Symbol);
+
+   if(FiltrerAnnonces)
+   {
+      PreparerDevises();
+      if(MQLInfoInteger(MQL_TESTER))
+      {
+         // le calendrier économique n'existe pas dans le testeur : on lit le fichier exporté par ExporterAnnonces
+         if(!ChargerFichierAnnonces())
+         {
+            PrintFormat("Fichier d'annonces « %s » introuvable dans Common\\Files : lance d'abord le script "
+                        "ExporterAnnonces sur un graphique, ou mets FiltrerAnnonces = false.", FichierAnnonces);
+            return(INIT_FAILED);
+         }
+      }
+      else
+         ChargerCalendrier();
+   }
 
    EventSetTimer(30);                           // la protection gap est vérifiée aussi sans tick
 
@@ -94,12 +126,14 @@ void OnDeinit(const int reason)
 void OnTimer()
 {
    GardeGap();
+   GardeAnnonces();
 }
 
 //+------------------------------------------------------------------+
 void OnTick()
 {
    GardeGap();                                  // à chaque tick : fermer avant la fermeture du marché
+   GardeAnnonces();                             // et avant une annonce économique
 
    datetime barTime = iTime(_Symbol, _Period, 0);
    if(barTime == 0 || barTime == g_lastBar)
@@ -380,6 +414,23 @@ void GardeGap()
 bool EntreeAutorisee()
 {
    datetime maintenant = TimeTradeServer(), debut, fin;
+   if(FiltrerAnnonces)
+   {
+      MajAnnonces();
+      if(!g_newsOk)
+      {
+         Print("Signal ignoré : calendrier économique indisponible (sécurité : pas de trade à l'aveugle).");
+         return(false);
+      }
+      datetime quand;
+      if(AnnonceEntre(maintenant - MinutesApresAnnonce * 60,
+                      maintenant + MinutesAvantAnnonce * 60 + PeriodSeconds(_Period), quand))
+      {
+         PrintFormat("Signal ignoré : annonce économique à %s (pas d'entrée de %d min avant à %d min après).",
+                     TimeToString(quand, TIME_DATE | TIME_MINUTES), MinutesAvantAnnonce, MinutesApresAnnonce);
+         return(false);
+      }
+   }
    if(!BlocDeCotation(maintenant, debut, fin))
    {
       Print("Signal ignoré : marché fermé.");
@@ -399,5 +450,166 @@ bool EntreeAutorisee()
       return(false);
    }
    return(true);
+}
+//+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| ANNONCES ÉCONOMIQUES                                             |
+//| Pas de trade pendant une annonce : le prix peut sauter le stop.  |
+//| On ferme avant, et on n'entre à nouveau qu'au moins 1 h après,   |
+//| quand on a vu comment l'annonce a fait réagir le marché.         |
+//| En direct : calendrier économique de MetaTrader 5.               |
+//| Testeur : fichier exporté par le script ExporterAnnonces.        |
+//+------------------------------------------------------------------+
+void AjouterDevise(string c)
+{
+   StringTrimLeft(c);
+   StringTrimRight(c);
+   StringToUpper(c);
+   if(StringLen(c) != 3)
+      return;
+   for(int i = 0; i < ArraySize(g_devises); i++)
+      if(g_devises[i] == c)
+         return;
+   int n = ArraySize(g_devises);
+   ArrayResize(g_devises, n + 1);
+   g_devises[n] = c;
+}
+
+void PreparerDevises()
+{
+   ArrayResize(g_devises, 0);
+   AjouterDevise(SymbolInfoString(_Symbol, SYMBOL_CURRENCY_BASE));
+   AjouterDevise(SymbolInfoString(_Symbol, SYMBOL_CURRENCY_PROFIT));
+   string extra[];
+   int n = StringSplit(DevisesSupplementaires, ',', extra);
+   for(int i = 0; i < n; i++)
+      AjouterDevise(extra[i]);
+   string liste = "";
+   for(int i = 0; i < ArraySize(g_devises); i++)
+      liste += (i ? ", " : "") + g_devises[i];
+   PrintFormat("Annonces surveillées : devises %s, importance minimale %s", liste, EnumToString(ImportanceMin));
+}
+
+bool DeviseSuivie(string c)
+{
+   StringTrimLeft(c);
+   StringTrimRight(c);
+   for(int i = 0; i < ArraySize(g_devises); i++)
+      if(g_devises[i] == c)
+         return(true);
+   return(false);
+}
+
+void AjouterAnnonce(datetime t)
+{
+   int n = ArraySize(g_news);
+   ArrayResize(g_news, n + 1, 1000);
+   g_news[n] = t;
+}
+
+//--- en direct : les annonces d'hier à dans 3 jours, mises à jour toutes les heures
+bool ChargerCalendrier()
+{
+   datetime maintenant = TimeTradeServer();
+   ArrayResize(g_news, 0);
+   bool ok = true;
+   for(int c = 0; c < ArraySize(g_devises); c++)
+   {
+      MqlCalendarValue vals[];
+      if(!CalendarValueHistory(vals, maintenant - 86400, maintenant + 3 * 86400, NULL, g_devises[c]))
+      {
+         ok = false;
+         continue;
+      }
+      for(int i = 0; i < ArraySize(vals); i++)
+      {
+         MqlCalendarEvent ev;
+         if(!CalendarEventById(vals[i].event_id, ev))
+            continue;
+         if(ev.type == CALENDAR_TYPE_HOLIDAY || ev.importance < ImportanceMin)
+            continue;
+         AjouterAnnonce(vals[i].time);
+      }
+   }
+   ArraySort(g_news);
+   g_newsOk = ok;
+   g_newsRefresh = maintenant + (ok ? 3600 : 60);
+   if(!ok)
+      PrintFormat("Calendrier économique indisponible (erreur %d) : aucune entrée tant qu'il ne répond pas.", GetLastError());
+   return(ok);
+}
+
+//--- testeur : lignes « AAAA.MM.JJ HH:MM;DEVISE;IMPORTANCE;NOM »
+bool ChargerFichierAnnonces()
+{
+   int h = FileOpen(FichierAnnonces, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE)
+      return(false);
+   ArrayResize(g_news, 0);
+   while(!FileIsEnding(h))
+   {
+      string ligne = FileReadString(h);
+      string champs[];
+      if(StringSplit(ligne, ';', champs) < 3)
+         continue;
+      if(!DeviseSuivie(champs[1]))
+         continue;
+      if(StringToInteger(champs[2]) < (long)ImportanceMin)
+         continue;
+      datetime t = StringToTime(champs[0]);
+      if(t > 0)
+         AjouterAnnonce(t);
+   }
+   FileClose(h);
+   ArraySort(g_news);
+   g_newsOk = true;
+   g_newsRefresh = D'3000.01.01';
+   PrintFormat("%d annonces chargées depuis %s", ArraySize(g_news), FichierAnnonces);
+   return(true);
+}
+
+void MajAnnonces()
+{
+   if(FiltrerAnnonces && !MQLInfoInteger(MQL_TESTER) && TimeTradeServer() >= g_newsRefresh)
+      ChargerCalendrier();
+}
+
+//--- y a-t-il une annonce entre a et b ? (recherche dichotomique, le tableau est trié)
+bool AnnonceEntre(datetime a, datetime b, datetime &quand)
+{
+   int lo = 0, hi = ArraySize(g_news);
+   while(lo < hi)
+   {
+      int mid = (lo + hi) / 2;
+      if(g_news[mid] < a) lo = mid + 1;
+      else                hi = mid;
+   }
+   if(lo < ArraySize(g_news) && g_news[lo] <= b)
+   {
+      quand = g_news[lo];
+      return(true);
+   }
+   return(false);
+}
+
+//--- ferme la position quand une annonce approche
+void GardeAnnonces()
+{
+   if(!FiltrerAnnonces || !FermerAvantAnnonce)
+      return;
+   MajAnnonces();
+   ulong ticket;
+   if(!SelectMyPosition(ticket))
+      return;
+   datetime maintenant = TimeTradeServer(), quand;
+   if(!AnnonceEntre(maintenant - MinutesApresAnnonce * 60, maintenant + MinutesAvantAnnonce * 60, quand))
+      return;
+   if(g_trade.PositionClose(ticket, GlissementMax))
+      PrintFormat("SORTIE #%I64u | annonce économique à %s | prix %.5f",
+                  ticket, TimeToString(quand, TIME_DATE | TIME_MINUTES), g_trade.ResultPrice());
+   else
+      PrintFormat("Échec de la sortie avant annonce #%I64u : %u %s",
+                  ticket, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
 }
 //+------------------------------------------------------------------+
