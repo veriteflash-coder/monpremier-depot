@@ -3,7 +3,7 @@
 //|  Robot RSI : achat d'un excès de baisse dans une tendance        |
 //|  haussière, avec un mode naïf pour comparer les deux règles.     |
 //+------------------------------------------------------------------+
-#property version     "1.32"
+#property version     "1.33"
 #property description "Achat quand le RSI passe sous 30 alors que la clôture est au-dessus de la MM200."
 #property description "Sortie quand le RSI repasse au-dessus de 50. Stop sous le plus bas des 10 dernières bougies."
 #property description "Risque fixe en % du compte. Une seule position, achat uniquement."
@@ -62,7 +62,7 @@ CTrade   g_trade;
 int      g_rsi      = INVALID_HANDLE;
 int      g_ma       = INVALID_HANDLE;
 datetime g_lastBar  = 0;
-datetime g_news[];                              // heures des annonces suivies (heure serveur), triées
+long     g_news[];                              // heures des annonces suivies (heure serveur, en secondes), triées
 bool     g_newsOk      = false;                 // calendrier chargé avec succès
 datetime g_newsRefresh = 0;                     // prochaine mise à jour du calendrier (en direct)
 string   g_devises[];                           // devises surveillées
@@ -272,7 +272,7 @@ double CalcVolume(double entry, double sl)
       }
    }
 
-   int volDigits = (int)MathMax(0, MathCeil(-MathLog10(pas)));
+   int volDigits = (int)MathMax(0.0, MathCeil(-MathLog10(pas)));
    return(NormalizeDouble(vol, volDigits));
 }
 
@@ -295,7 +295,7 @@ void OpenBuy(const string raison)
    //--- distance minimale imposée par le broker (STOPS_LEVEL et FREEZE_LEVEL), comptée depuis le Bid
    long   stopsLevel  = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    long   freezeLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
-   double distMin     = (double)(MathMax(stopsLevel, freezeLevel) + 1) * _Point;
+   double distMin     = (double)((stopsLevel > freezeLevel ? stopsLevel : freezeLevel) + 1) * _Point;
    if(tick.bid - sl < distMin)
    {
       double ancien = sl;
@@ -334,7 +334,8 @@ void OpenBuy(const string raison)
 //--- début de la journée (00:00 heure serveur) d'un instant donné
 datetime DebutJour(datetime t)
 {
-   return(t - (t % 86400));
+   long s = (long)t;
+   return((datetime)(s - s % 86400));
 }
 
 //--- session de cotation n° i du jour qui commence à 'jour', en heures absolues
@@ -347,8 +348,8 @@ bool Session(datetime jour, uint i, datetime &debut, datetime &fin)
       return(false);
    long fs = (long)f, ts = (long)t;
    if(ts <= fs) ts += 86400;                    // session qui passe minuit
-   debut = jour + (datetime)fs;
-   fin   = jour + (datetime)ts;
+   debut = (datetime)((long)jour + fs);
+   fin   = (datetime)((long)jour + ts);
    return(true);
 }
 
@@ -496,7 +497,7 @@ void PreparerDevises()
       AjouterDevise(extra[i]);
    string liste = "";
    for(int i = 0; i < ArraySize(g_devises); i++)
-      liste += (i ? ", " : "") + g_devises[i];
+      liste += (i > 0 ? ", " : "") + g_devises[i];
    PrintFormat("Annonces surveillées : devises %s, importance minimale %s", liste, EnumToString(ImportanceMin));
 }
 
@@ -514,7 +515,7 @@ void AjouterAnnonce(datetime t)
 {
    int n = ArraySize(g_news);
    ArrayResize(g_news, n + 1, 1000);
-   g_news[n] = t;
+   g_news[n] = (long)t;
 }
 
 //--- en direct : les annonces d'hier à dans 3 jours, mises à jour toutes les heures
@@ -591,12 +592,12 @@ bool AnnonceEntre(datetime a, datetime b, datetime &quand)
    while(lo < hi)
    {
       int mid = (lo + hi) / 2;
-      if(g_news[mid] < a) lo = mid + 1;
+      if(g_news[mid] < (long)a) lo = mid + 1;
       else                hi = mid;
    }
-   if(lo < ArraySize(g_news) && g_news[lo] <= b)
+   if(lo < ArraySize(g_news) && g_news[lo] <= (long)b)
    {
-      quand = g_news[lo];
+      quand = (datetime)g_news[lo];
       return(true);
    }
    return(false);
@@ -660,7 +661,7 @@ void GardeBreakEven()
    //--- le nouveau stop doit respecter la distance minimale du broker
    long   stopsLevel  = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    long   freezeLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
-   double distMin     = (double)(MathMax(stopsLevel, freezeLevel) + 1) * _Point;
+   double distMin     = (double)((stopsLevel > freezeLevel ? stopsLevel : freezeLevel) + 1) * _Point;
    if(bid - nouveauSL < distMin)
       return;                                   // trop près pour le broker : on réessaie au tick suivant
 
